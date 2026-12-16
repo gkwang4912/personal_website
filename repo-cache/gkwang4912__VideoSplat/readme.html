@@ -1,595 +1,120 @@
-<h1>VideoSplat</h1>
-<p><strong>V2.0.0 Release Candidate · Unreleased</strong></p>
-<p><a href="README.md">繁體中文</a> | <a href="README_EN.md">English</a></p>
-<h2>專案總覽（Project Overview）</h2>
-<p>VideoSplat 把一張全身角色圖轉成可供 Gaussian Splatting 訓練的多視角資料，再以 Brush 匯出 PLY。這個工作區目前的實作分成五個可獨立執行的 Python 工具：骨架與相機建立、角色影片生成、影片遮罩生成、RGBA 資料集組裝、Gaussian 訓練。</p>
-<p>設計重點是先定義相機，再產生受骨架控制的影像。骨架、RGB 影片、mask 影片與相機記錄以逐幀順序配對，避免在生成後另行估計相機。使用者主要是需要檢查控制條件、重建資料契約與 3DGS 結果的研究者及工程師；專案性質為本機研究工具鏈（tool），各階段透過磁碟檔案交接。</p>
-<h3>預覽</h3>
-<table>
-  <tr>
-    <th>骨架控制／Skeleton control</th>
-    <th>角色展示／Legacy character</th>
-    <th>高斯展示／Legacy Gaussian render</th>
-  </tr>
-  <tr>
-    <td><img src="docs/assets/demo/v2/pose_control_video_175.gif" width="260" alt="骨架控制 GIF"></td>
-    <td><img src="docs/assets/demo/character-2-orbit.gif" width="260" alt="角色 2 的環繞展示 GIF"></td>
-    <td><img src="docs/assets/demo/character-2-3d.gif" width="260" alt="角色 2 的 3DGS 模型渲染 GIF"></td>
-  </tr>
-</table>
-
-<h2>系統架構說明（Architecture Overview）</h2>
-<p>五個 Stage 各自從同目錄的 <code>config.py</code> 讀取路徑與參數。Stage 2、3 是 ComfyUI HTTP client；Stage 1、4 使用 FFmpeg；Stage 5 啟動本機 Brush 執行檔。訓練以外另有 CPU 渲染工具，可從 PLY 與原始 COLMAP 相機重現展示影片。</p>
-<pre><code class="language-mermaid">flowchart TB
-    Image[&quot;全身角色圖片&quot;] --&gt; S1[&quot;1_360_skeleton&quot;]
-    Models[&quot;DWPose ONNX 與輪廓備援&quot;] --&gt; S1
-    S1 --&gt;|&quot;對齊圖片與骨架影片&quot;| S2[&quot;2_suround_video&quot;]
-    Comfy[&quot;ComfyUI HTTP API&quot;] --&gt; S2
-    S2 --&gt;|&quot;RGB 影片&quot;| S3[&quot;3_remove_background&quot;]
-    Comfy --&gt; S3
-    S2 --&gt;|&quot;RGB 影片&quot;| S4[&quot;4_virtual_camera&quot;]
-    S3 --&gt;|&quot;mask 影片&quot;| S4
-    S1 --&gt;|&quot;原始 COLMAP 相機&quot;| S4
-    S4 --&gt;|&quot;人工複製 brush_dataset&quot;| S5[&quot;5_360brush&quot;]
-    Brush[&quot;brush_app.exe&quot;] --&gt; S5
-    S5 --&gt; PLY[&quot;Gaussian PLY&quot;]
-    PLY --&gt; Render[&quot;render_gaussian_reference.py&quot;]
-    S5 --&gt;|&quot;input 中的原始相機&quot;| Render
-    Render --&gt; Video[&quot;PNG 影格與 MP4&quot;]
+<h1>VideoSplat V3.0.0</h1>
+<p><a href="README_EN.md">English</a> · <a href="docs/versions/v3/configuration.md">設定與模型</a> · <a href="docs/versions/v3/migration.md">V2 遷移</a> · <a href="docs/versions/v3/test_report.md">實測報告</a></p>
+<p>用一張白底或透明背景的全身人物圖，建立可沿原環繞路徑重播的 3D Gaussian Splatting 模型。V3 在同一個工作目錄完成骨架、影片、去背、相機重建、訓練與修色。成品以 <strong><code>model_final.ply</code> 和同一目錄的 <code>cameras/sparse/0</code></strong> 為一組。</p>
+<h2>開始使用</h2>
+<p>本機已安裝的環境可直接在專案根目錄執行。把每個人物各一張 PNG、JPG、JPEG、BMP 或 WebP 放進 <code>input/</code>，檔名主體請勿重複。建議手腳完整可見，人物四周保留空白。</p>
+<pre><code class="language-powershell">python main.py --check
+python main.py
 </code></pre>
-<table>
-<thead>
-<tr>
-<th>邊界</th>
-<th>上游負責</th>
-<th>下游要求</th>
-</tr>
-</thead>
-<tbody>
-<tr>
-<td>1 → 2</td>
-<td>對齊圖與骨架影片</td>
-<td>每個第一層角色目錄同時包含兩個固定檔名</td>
-</tr>
-<tr>
-<td>2 → 3</td>
-<td>生成的 RGB 影片</td>
-<td>將選定版本放進 Stage 3 input；保留角色子目錄</td>
-</tr>
-<tr>
-<td>1、2、3 → 4</td>
-<td>原始相機、RGB、mask</td>
-<td>同一角色目錄內提供相機模型與可唯一辨識的影片配對</td>
-</tr>
-<tr>
-<td>4 → 5</td>
-<td>RGBA dataset</td>
-<td>手動複製完整 <code>brush_dataset/</code> 到 Stage 5 input</td>
-</tr>
-<tr>
-<td>5 → 渲染</td>
-<td>PLY 與訓練時相機</td>
-<td>明確指定 PLY、COLMAP 路徑及輸出目錄</td>
-</tr>
-</tbody>
-</table>
-<h2>系統流程說明（System Flow）</h2>
-<p>完整處理順序如下：</p>
-<ol>
-<li>Stage 1 先輸出 <code>default</code> 固定骨架，再遞迴處理輸入圖片。前景偵測與置中完成後，採用 DWPose 關節；缺失關節使用輪廓補齊，模型初始化或偵測失敗則改用輪廓備援。</li>
-<li>Stage 2 掃描第一層子目錄，以 <code>source_aligned.png</code> 與 <code>pose_control_video_175.mp4</code> 建立工作。檢查 ComfyUI 節點後上傳、提交 prompt、輪詢 history、下載 RGB 影片；目前 API workflow 只有一個 <code>SaveVideo</code>。</li>
-<li>Stage 3 遞迴尋找影片。workflow 以第一幀的 BiRefNet mask 初始化 SAM3 追蹤，再把追蹤結果存成 mask 影片。輸出沿用輸入相對目錄及檔名主體。</li>
-<li>Stage 4 抽樣影片像素辨識唯一的黑白 mask，再以寬、高、影格數配對唯一 RGB 影片。兩段影片及 COLMAP pose 都必須各有 175 筆；逐幀把 mask 的灰階值寫進 RGB 的 alpha，按原始註冊名稱保存 RGBA PNG。</li>
-<li>Stage 5 檢查資料夾及 Brush flags，逐組執行訓練、記錄 <code>brush.log</code>，確認最後 PLY 存在且非空。渲染工具另行讀取這個 PLY 與原始相機，輸出逐幀影像及影片。</li>
-</ol>
-<pre><code class="language-mermaid">flowchart TD
-    Start[&quot;角色圖片&quot;] --&gt; Align[&quot;偵測前景並對齊&quot;]
-    Align --&gt; Pose{&quot;DWPose 初始化與偵測成功？&quot;}
-    Pose --&gt;|&quot;是&quot;| ModelPose[&quot;模型關節與輪廓補漏&quot;]
-    Pose --&gt;|&quot;否&quot;| Fallback[&quot;輪廓姿態估計&quot;]
-    ModelPose --&gt; Known[&quot;175 幀骨架與相機&quot;]
-    Fallback --&gt; Known
-    Known --&gt; Generate[&quot;ComfyUI 生成 RGB&quot;]
-    Generate --&gt; Mask[&quot;BiRefNet 初始化 SAM3 並輸出 mask&quot;]
-    Mask --&gt; Pair{&quot;影片配對唯一且 RGB、mask、pose 都是 175 筆？&quot;}
-    Pair --&gt;|&quot;否&quot;| Stop[&quot;停止並輸出錯誤&quot;]
-    Pair --&gt;|&quot;是&quot;| RGBA[&quot;按 pose 順序建立 RGBA&quot;]
-    RGBA --&gt; Validate{&quot;RGBA、註冊名稱與 sparse 檔案檢查通過？&quot;}
-    Validate --&gt;|&quot;否&quot;| Stop
-    Validate --&gt;|&quot;是&quot;| Dataset[&quot;輸出 dataset 與 ZIP&quot;]
-    Dataset --&gt; Copy[&quot;人工複製到 Stage 5 input&quot;]
-    Copy --&gt; Train[&quot;Brush 訓練與 PLY 檢查&quot;]
-    Train --&gt; Preview[&quot;沿原始相機渲染&quot;]
+<p>程式會依檔名逐一處理。失敗項目會記錄原因，其餘人物繼續執行。若只想處理一張圖或查看模型，可用下列指令。Viewer 在本機啟動，開啟終端顯示的網址，拖曳切換機位、滾輪縮放，選單可切換原始或最終 PLY。</p>
+<pre><code class="language-powershell">python main.py --image input/hero.png --name hero
+.\.venv\Scripts\python.exe tools/view.py output/hero
 </code></pre>
-<table>
-<thead>
-<tr>
-<th>情況</th>
-<th>現有行為</th>
-</tr>
-</thead>
-<tbody>
-<tr>
-<td>Stage 1 單張圖片處理失敗</td>
-<td>繼續其他圖片；在 <code>batch_summary.json</code> 記錄失敗，最後拋出錯誤</td>
-</tr>
-<tr>
-<td>Stage 2 只有一個必要輸入檔</td>
-<td>回報不完整目錄並停止；完全不含兩個必要檔名的目錄則略過</td>
-</tr>
-<tr>
-<td>Stage 2 已完成工作</td>
-<td>以 workflow、圖片、影片的 SHA-256 簽章及 <code>.completed.json</code> 判斷是否可略過</td>
-</tr>
-<tr>
-<td>Stage 3 已有同名影片</td>
-<td>預設略過；<code>--force</code> 會重新生成並覆寫，未比對輸入內容簽章</td>
-</tr>
-<tr>
-<td>Stage 4 任一組不合法</td>
-<td>停止整批；先在暫存目錄組裝並驗證，通過後才取代該組 dataset</td>
-</tr>
-<tr>
-<td>Stage 5 單組失敗</td>
-<td>預設記錄失敗並繼續下一組；最後以非零結束碼回報</td>
-</tr>
-</tbody>
-</table>
-<h2>資料夾結構說明（Folder Structure）</h2>
-<p>以下結構同時標示程式目錄與目前工作區中的本機資料；不代表這些資料都已納入 Git。</p>
-<pre><code class="language-text">VideoSplat/
-|-- src/
-|   |-- 1_360_skeleton/
-|   |   |-- main.py, config.py, dwpose_backend.py, README.md
-|   |   |-- models/yzd-v/DWPose/
-|   |   |-- third_party/comfyui_controlnet_aux/
-|   |   |-- input/
-|   |   `-- output/
-|   |-- 2_suround_video/
-|   |   |-- main.py, config.py
-|   |   |-- workflows/VideoSplat_2.json
-|   |   |-- workflows/VideoSplat_2_api.json
-|   |   |-- input/
-|   |   `-- output/
-|   |-- 3_remove_background/
-|   |   |-- main.py, config.py
-|   |   |-- workflows/Sam3_remove_background.json
-|   |   |-- workflows/Sam3_remove_background_api.json
-|   |   |-- input/
-|   |   `-- output/
-|   |-- 4_virtual_camera/
-|   |   |-- main.py, config.py
-|   |   |-- input/
-|   |   `-- output/
-|   `-- 5_360brush/
-|       |-- main.py, config.py
-|       |-- brush_app.exe, brush-cli.exe
-|       |-- input/
-|       |-- output/
-|       `-- target/autotune/
-|-- tools/
-|   |-- render_gaussian_reference.py
-|   |-- render_gaussian_reference.md
-|   |-- render_gaussian_orbit.py
-|   `-- requirements-renderer.txt
-|-- docs/
-|   |-- assets/demo/
-|   |   `-- v2/
-|   `-- versions/
-|-- test_file/
-|   |-- Avater/black/
-|   |-- Avater/white/
-|   |-- suround/1/ ... 5/
-|   `-- 1080/
-|-- requirements.txt
-|-- README.md, README_EN.md, CHANGELOG.md
-`-- .gitignore, .gitattributes
+<h3>新環境安裝</h3>
+<p>本次實測使用 Windows、Python 3.13.12、RTX 5060 Ti 16 GB、FFmpeg、pycolmap 4.2.1 與 Brush CLI 0.3.0。已有可用環境時直接重用。新電腦先安裝相符的 NVIDIA 驅動、FFmpeg、Python 與支援 MiniMax H3、SAM3 的 ComfyUI。ComfyUI 使用自己的 CUDA PyTorch 環境和 ComfyUI-RMBG 節點。</p>
+<pre><code class="language-powershell">py -3.13 -m venv .venv
+.\.venv\Scripts\python.exe -m pip install -r requirements.txt
+$env:COMFY_DIR = 'D:\ComfyUI\ComfyUI\ComfyUI'
+$env:COMFY_PYTHON = &quot;$env:COMFY_DIR\.venv\Scripts\python.exe&quot;
+$env:BRUSH_EXE = &quot;$PWD\src\5_360brush\brush_app.exe&quot;
+python main.py --check
 </code></pre>
-<table>
-<thead>
-<tr>
-<th>位置</th>
-<th>逐層責任</th>
-</tr>
-</thead>
-<tbody>
-<tr>
-<td><code>src/1_360_skeleton/models/</code></td>
-<td>模型說明；<code>yzd-v/DWPose/</code> 保存下載的 detector 與 pose ONNX</td>
-</tr>
-<tr>
-<td><code>third_party/comfyui_controlnet_aux/src/custom_controlnet_aux/dwpose/</code></td>
-<td>vendored 姿態推論；<code>dw_onnx/</code> 是 ONNX 前後處理，<code>dw_torchscript/</code> 是另一路 TorchScript 實作</td>
-</tr>
-<tr>
-<td>各 Stage 的 <code>input/</code>、<code>output/</code></td>
-<td>執行時資料；角色 group 的意義由對應程式的 discovery 函式決定</td>
-</tr>
-<tr>
-<td><code>src/5_360brush/target/autotune/</code></td>
-<td>本機現有的 Brush／CubeCL autotune 快取</td>
-</tr>
-<tr>
-<td><code>tools/</code></td>
-<td>PLY 離線渲染程式、重現說明及獨立依賴清單</td>
-</tr>
-<tr>
-<td><code>docs/assets/demo/</code>、<code>v2/</code></td>
-<td>舊展示與目前三個內嵌預覽的 GIF、MP4、除錯 PNG</td>
-</tr>
-<tr>
-<td><code>docs/versions/</code></td>
-<td>V1 文件快照、V1/V2 說明、架構、遷移、release notes 與版本政策；部分內容仍描述先前的四階段設計</td>
-</tr>
-<tr>
-<td><code>test_file/</code></td>
-<td>人物圖片與影片樣本，沒有測試 runner；<code>Avater</code>、<code>suround</code> 為實際拼字</td>
-</tr>
-<tr>
-<td><code>test_file/suround/1/ ... 5/</code></td>
-<td>RGB／mask／角色圖片組；其中第 4 組圖片實際名為 <code>souce.png</code></td>
-</tr>
-<tr>
-<td><code>test_file/1080/</code></td>
-<td>三個 <code>video_latent_refine_*.mp4</code> 影片樣本</td>
-</tr>
-</tbody>
-</table>
-<p>Stage 4 交給 Brush 的目錄只有 RGBA 影像與 COLMAP 模型，不含獨立 <code>masks/</code>：</p>
-<pre><code class="language-text">src/4_virtual_camera/output/&lt;group&gt;/
-|-- brush_dataset/
-|   |-- images/frame000.png ... frame174.png
-|   `-- sparse/0/
-|       |-- cameras.txt
-|       |-- images.txt
-|       `-- points3D.txt
-`-- brush_dataset.zip
-</code></pre>
-<p>影像名稱實際沿用 <code>images.txt</code>；上例的 <code>frameNNN.png</code> 是 Stage 1 預設命名。複製到 Stage 5 後，入口為 <code>src/5_360brush/input/&lt;group&gt;/brush_dataset/</code>。</p>
-<h2>核心模組與重要檔案（Key Modules &amp; Files）</h2>
-<table>
-<thead>
-<tr>
-<th>檔案或函式</th>
-<th>主要責任與關聯</th>
-</tr>
-</thead>
-<tbody>
-<tr>
-<td><a href="src/1_360_skeleton/main.py">Stage 1 main.py</a></td>
-<td><code>camera_for_frame</code> 建立外參，<code>write_colmap_model</code> 匯出相機，<code>generate_character</code> 產生影片與診斷資料</td>
-</tr>
-<tr>
-<td><a href="src/1_360_skeleton/dwpose_backend.py">dwpose_backend.py</a></td>
-<td>驗證模型大小與 SHA-256、續傳下載、載入 <code>Wholebody</code>；避免執行第三方 package 不需要的初始化</td>
-</tr>
-<tr>
-<td><a href="src/2_suround_video/main.py">Stage 2 main.py</a></td>
-<td><code>discover_jobs</code> 自動配對；<code>job_signature</code> 與完成記錄管理重跑；使用標準函式庫呼叫 ComfyUI</td>
-</tr>
-<tr>
-<td><a href="src/2_suround_video/workflows/VideoSplat_2_api.json">生成 API workflow</a></td>
-<td>32 個節點；MiniMax H3 reference-to-video、骨架 ControlNet、LoRA、記憶體最佳化與單一影片輸出</td>
-</tr>
-<tr>
-<td><a href="src/3_remove_background/main.py">Stage 3 main.py</a></td>
-<td>遞迴影片 discovery、串流 multipart 上傳、保留相對目錄的下載與 <code>--force</code> 行為</td>
-</tr>
-<tr>
-<td><a href="src/3_remove_background/workflows/Sam3_remove_background_api.json">去背 API workflow</a></td>
-<td>12 個節點；<code>VHS_LoadVideo</code>、BiRefNet 首幀 mask、SAM3 追蹤與 mask 影片保存</td>
-</tr>
-<tr>
-<td><a href="src/4_virtual_camera/main.py">Stage 4 main.py</a></td>
-<td><code>detect_video_pair</code> 以內容／規格辨識配對；<code>write_rgba_images</code> 合成 alpha；<code>build_dataset</code> 驗證與匯出</td>
-</tr>
-<tr>
-<td><a href="src/5_360brush/main.py">Stage 5 main.py</a></td>
-<td><code>detect_steps_flag</code>、<code>build_command</code>、<code>run_brush</code> 負責 CLI 相容性、訓練命令與 log</td>
-</tr>
-<tr>
-<td><a href="tools/render_gaussian_reference.py">目前預覽渲染器</a></td>
-<td>按數字順序讀 SH 欄位、重建協方差、投影橢圓、深度排序與 alpha 混合；要求 <code>--colmap</code></td>
-</tr>
-<tr>
-<td><a href="tools/render_gaussian_orbit.py">另一個離線腳本</a></td>
-<td>內建自動環繞取景；其 vertical-axis parser 預期數字向量，不能直接處理本次 PLY 的 <code>Vertical axis: y</code></td>
-</tr>
-<tr>
-<td><a href="tools/render_gaussian_reference.md">渲染說明</a></td>
-<td>描述輸出、相機模式及重現預覽的命令</td>
-</tr>
-</tbody>
-</table>
-<pre><code class="language-mermaid">flowchart TB
-    C1[&quot;Stage 1 config.py&quot;] --&gt; M1[&quot;Stage 1 main.py&quot;]
-    M1 --&gt; DW[&quot;dwpose_backend.py&quot;]
-    DW --&gt; WB[&quot;vendored Wholebody&quot;]
-    C2[&quot;Stage 2 config.py&quot;] --&gt; M2[&quot;Stage 2 main.py&quot;]
-    W2[&quot;VideoSplat_2_api.json&quot;] --&gt; M2
-    C3[&quot;Stage 3 config.py&quot;] --&gt; M3[&quot;Stage 3 main.py&quot;]
-    W3[&quot;Sam3_remove_background_api.json&quot;] --&gt; M3
-    M2 --&gt; API[&quot;ComfyUI HTTP API&quot;]
-    M3 --&gt; API
-    C4[&quot;Stage 4 config.py&quot;] --&gt; M4[&quot;Stage 4 main.py&quot;]
-    M4 --&gt; Media[&quot;FFmpeg 與 FFprobe&quot;]
-    C5[&quot;Stage 5 config.py&quot;] --&gt; M5[&quot;Stage 5 main.py&quot;]
-    M5 --&gt; EXE[&quot;BRUSH_EXE&quot;]
-    P[&quot;PLY 與原始 COLMAP 檔案&quot;] --&gt; R[&quot;render_gaussian_reference.py&quot;]
-    R --&gt; CPU[&quot;NumPy / SciPy / Numba / Pillow&quot;]
-    R --&gt; Encode[&quot;FFmpeg MP4 編碼&quot;]
-</code></pre>
-<h2>安裝與環境需求（Installation &amp; Requirements）</h2>
-<h3>執行環境</h3>
-<table>
-<thead>
-<tr>
-<th>項目</th>
-<th>可由目前檔案確認的要求</th>
-</tr>
-</thead>
-<tbody>
-<tr>
-<td>Python</td>
-<td>至少 3.10，Stage 4 使用 <code>zip(..., strict=True)</code>；完整相依套件相容版號尚未定義</td>
-</tr>
-<tr>
-<td>作業系統</td>
-<td>現有 Brush 設定指向 Windows <code>.exe</code>；其他系統的完整部署流程尚未定義</td>
-</tr>
-<tr>
-<td>FFmpeg / FFprobe</td>
-<td>需在 PATH；Stage 1 編碼、Stage 4 偵測與解碼、渲染器輸出影片使用</td>
-</tr>
-<tr>
-<td>ComfyUI</td>
-<td>Stage 2、3 各設定預設 <code>http://127.0.0.1:8188</code>；必要節點須出現在 <code>/object_info</code></td>
-</tr>
-<tr>
-<td>GPU / VRAM</td>
-<td>影片模型與 Brush 訓練的最低需求尚未定義；CPU 預覽渲染器不要求 CUDA</td>
-</tr>
-<tr>
-<td>Brush</td>
-<td>工作區現有 <code>brush_app.exe</code> 與 <code>brush-cli.exe</code>；Stage 5 實際使用前者，啟動前驗證 flags</td>
-</tr>
-</tbody>
-</table>
-<p>從根目錄安裝 Python 依賴：</p>
-<pre><code class="language-powershell">python -m venv .venv
-.\.venv\Scripts\Activate.ps1
-python -m pip install -r requirements.txt
-python -m pip install -r tools/requirements-renderer.txt
-ffmpeg -version
-ffprobe -version
-</code></pre>
-<p>根 <code>requirements.txt</code> 透過 <code>-r</code> 引入 vendored requirements，包含 Torch、TorchVision、OpenCV、NumPy、Pillow、SciPy、Hugging Face Hub、MediaPipe、ONNX Runtime 等。渲染清單另外列出 NumPy、SciPy、Pillow、plyfile、Numba。這兩份清單均無完整版本鎖定。</p>
-<h3>模型與服務準備</h3>
-<p>DWPose 的 <code>yolox_l.onnx</code>、<code>dw-ll_ucoco_384.onnx</code> 由 backend 在需要時下載到 <code>models/yzd-v/DWPose/</code>；合計大小為 351,145,849 bytes。下載以 <code>.part</code> 續傳，驗證大小與 SHA-256，最多嘗試三次。也可事先放入符合驗證的檔案。</p>
-<p>ComfyUI 的模型實際名稱來自兩個 API workflow：</p>
+<p>安裝前請確認 <a href="docs/versions/v3/configuration.md">模型與檔案清單</a>。Git 不含大型權重、Brush 執行檔與本機資料。第一次使用 DWPose 會檢查並在缺少時下載兩個 ONNX 檔。其他模型請先依各自授權放妥。全域 Python 啟動根目錄入口時會優先使用本機 <code>.venv</code>。已啟動其他虛擬環境時沿用該環境。</p>
+<h2>六階段</h2>
 <table>
 <thead>
 <tr>
 <th>階段</th>
-<th>模型欄位內容</th>
+<th>工作與檢查</th>
+<th>主要產物</th>
 </tr>
 </thead>
 <tbody>
 <tr>
-<td>生成</td>
-<td><code>minimax_h3_ref2va_pruned_int8_convrot.safetensors</code></td>
+<td>1 骨架</td>
+<td>DWPose、全身對齊、輪廓補點與 360° 理想軌道，保留 XYZ 控制影片選項</td>
+<td>對齊圖、175 幀骨架影片、控制機位</td>
 </tr>
 <tr>
-<td>生成</td>
-<td><code>minimax_h3_video_vae_int8_convrot.safetensors</code></td>
+<td>2 環繞</td>
+<td>MiniMax H3 依骨架 ControlNet 約束姿態、旋轉及取景，檢查實際尺寸、首尾差、靜止與重複幀</td>
+<td>704×1280、24 FPS、175 幀 RGB 影片及 API 圖</td>
 </tr>
 <tr>
-<td>生成</td>
-<td><code>qwen3vl_32b_minimax_h3_nvfp4_awq.safetensors</code></td>
+<td>3 遮罩</td>
+<td>BiRefNet 產生初始遮罩，SAM3 追蹤，直接保存推論的灰階 Alpha，核對檔名、尺寸與逐幀雜湊</td>
+<td><code>masks/frame000.png</code> 起、清單及預覽</td>
 </tr>
 <tr>
-<td>生成</td>
-<td><code>pika_h3_flex_ref2va_comfy_bf16.safetensors</code></td>
+<td>4 相機</td>
+<td>前景特徵匹配、COLMAP SfM、軌跡驗證及相似變換對齊。訓練採未預乘的 RGBA PNG</td>
+<td><code>brush_dataset</code>、稀疏點雲、重播機位</td>
 </tr>
 <tr>
-<td>生成</td>
-<td><code>minimax_h3_fun_controlnet_union_pruned_int8_convrot.safetensors</code></td>
+<td>5 訓練</td>
+<td>Brush 使用內嵌 Alpha，權重 1.0。有點雲時先獨立訓練一步核對初始化，再正式訓練</td>
+<td><code>model_raw.ply</code>、命令、日誌與探測結果</td>
 </tr>
 <tr>
-<td>mask</td>
-<td><code>BiRefNet-general</code>、<code>sam3.1_multiplex_fp16.safetensors</code></td>
+<td>6 修色</td>
+<td>用可見性及鄰近前景估色調整球諧係數，核對非 SH 欄位，Auto 檢查外圍暗點及前景變色</td>
+<td>候選模型、<code>model_final.ply</code>、統計與預覽</td>
 </tr>
 </tbody>
 </table>
-<p>custom node 安裝來源與精確版本尚未由專案統一規範；以 workflow 的 <code>class_type</code> 和各 Stage 的 <code>--check</code> 核對節點完整性。<code>--check</code> 不會驗證所有模型檔內容，也不代表已完成生成。</p>
-<p>沒有專案層級的必要 API key 或 <code>.env</code> schema。已使用的環境變數包括 <code>AUX_ORT_PROVIDERS</code>；backend 預設設為 <code>CPUExecutionProvider</code>。Stage 4 的 <code>VIDEOSPLAT_BRUSH_EXE</code> 只影響它印出的建議命令，不會改變 Stage 5 的 <code>BRUSH_EXE</code>。</p>
-<h2>使用方式（How to Use）</h2>
-<p>所有命令從 VideoSplat 根目錄執行。<code>&lt;group&gt;</code> 表示同一個角色的資料夾名稱；目前已存在的角色名稱為 <code>4</code>。</p>
-<ol>
-<li>將角色圖放入 <code>src/1_360_skeleton/input/</code>。目前的 <code>4.png</code> 會對應 <code>output/4/</code>。執行：</li>
-</ol>
-<p><code>powershell
-   python -B src/1_360_skeleton/main.py</code></p>
-<p>檢查 <code>source_aligned.png</code>、<code>pose_alignment_preview.png</code> 與 <code>pose_detection.json</code>。保留該組 <code>colmap/sparse/0/</code>，後續必須沿用。</p>
-<ol>
-<li>將該組 <code>source_aligned.png</code>、<code>pose_control_video_175.mp4</code> 複製到 <code>src/2_suround_video/input/&lt;group&gt;/</code>，啟動已備妥節點與模型的 ComfyUI，執行：</li>
-</ol>
-<p><code>powershell
-   python -B src/2_suround_video/main.py --check
-   python -B src/2_suround_video/main.py</code></p>
-<p>RGB 影片下載到 <code>output/&lt;group&gt;/</code>。程式自動掃描角色目錄，沒有 <code>INPUT_JOBS</code> 名單需要編輯。</p>
-<ol>
-<li>將選定的 RGB 影片放進 <code>src/3_remove_background/input/&lt;group&gt;/</code>，執行：</li>
-</ol>
-<p><code>powershell
-   python -B src/3_remove_background/main.py --check
-   python -B src/3_remove_background/main.py</code></p>
-<p>相對位置相同的 <code>output/&lt;group&gt;/</code> 會產生 mask 影片。需要重做時加 <code>--force</code>；這會覆寫對應輸出。</p>
-<ol>
-<li>在 <code>src/4_virtual_camera/input/&lt;group&gt;/</code> 放入選定 RGB 與 mask，使用不同檔名保存；再放入 Stage 1 的 <code>colmap/sparse/0/</code>。執行：</li>
-</ol>
-<p><code>powershell
-   python -B src/4_virtual_camera/main.py</code></p>
-<p>只放需要配對的影片版本，避免多個 RGB 候選導致歧義。輸出是 <code>output/&lt;group&gt;/brush_dataset/</code> 與 ZIP；預設會取代既有 dataset。</p>
-<ol>
-<li>把完整 <code>brush_dataset/</code> 複製到 <code>src/5_360brush/input/&lt;group&gt;/brush_dataset/</code>，確認 <code>config.py</code> 的 Brush 路徑後執行：</li>
-</ol>
-<p><code>powershell
-   python -B src/5_360brush/main.py</code></p>
-<p>預設最終檔為 <code>src/5_360brush/output/&lt;group&gt;/&lt;group&gt;.ply</code>，同目錄保留 <code>brush.log</code>。<code>SKIP_COMPLETED=False</code>，重跑會再次訓練。</p>
-<h3>用訓練相機渲染現有模型</h3>
-<pre><code class="language-powershell">python -B tools/render_gaussian_reference.py src/5_360brush/output/4/4.ply src/5_360brush/output/4/source_camera_render --colmap src/5_360brush/input/4/brush_dataset/sparse/0 --width 1080 --height 1920 --fps 24 --supersample 2
-</code></pre>
-<p><code>--preview</code> 僅輸出四個診斷視角。正式執行依 <code>images.txt</code> 的順序輸出所有影格，並產生 MP4、alpha PNG 與 <code>render_manifest.json</code>；manifest 記錄來源雜湊、相機與每幀統計。輸出寬高須保持原相機長寬比。<code>--frames</code> 會被實際 pose 數量覆蓋。腳本不會自動替換 README 的 GIF。</p>
-<h2>設定說明（Configuration）</h2>
+<p>控制機位定義希望影片如何旋轉。SfM 估計影片真正呈現的視角，並將相機與點雲一起對齊。預設使用所有合格的獨立視角。175 幀閉合影片正常有 174 個候選訓練視角，末幀只用於重播。若 SfM 被拒絕，預設明記回退並使用原虛擬機位、捨棄不相容的點雲。要求成功重建才繼續可加 <code>--sfm-failure stop</code>。</p>
+<h2>選擇模式</h2>
 <table>
 <thead>
 <tr>
-<th>位置</th>
-<th>目前值或項目</th>
-<th>修改後的影響</th>
+<th>模式</th>
+<th>相機與初始化</th>
+<th>Brush 步數</th>
+<th>適用情境</th>
 </tr>
 </thead>
 <tbody>
 <tr>
-<td>Stage 1 <code>config.py</code></td>
-<td>720×1280、24 FPS、175 幀；相機半徑 4.8、高度 1.45、焦距 1850 px</td>
-<td>改變控制影片、相機內外參與投影</td>
+<td><code>--profile fast</code> 預設</td>
+<td>SfM 及有效稀疏點</td>
+<td>5,000</td>
+<td>一般輸出</td>
 </tr>
 <tr>
-<td>Stage 1 <code>config.py</code></td>
-<td><code>USE_DWPOSE</code>、<code>POSE_MIN_CONFIDENCE</code>、前景門檻、<code>JOINTS</code>、<code>DEBUG_FRAMES</code></td>
-<td>控制偵測、備援姿態與診斷圖；改幀數時要同步除錯影格索引</td>
+<td><code>--profile quality</code></td>
+<td>同 Fast</td>
+<td>15,000</td>
+<td>只增加訓練步數，生成條件不變</td>
 </tr>
 <tr>
-<td>Stage 2 <code>config.py</code></td>
-<td>兩個輸入固定檔名、ComfyUI URL、輪詢 2 秒、生成 timeout 6 小時</td>
-<td>控制 discovery 與 API 等待；HTTP request timeout 為 30 秒</td>
-</tr>
-<tr>
-<td>Stage 2 API JSON</td>
-<td>prompt、模型、noise seed、0.7 倍且取 32 倍數的影像尺寸、影片長度運算</td>
-<td>控制生成結果；目前 7.1 秒參數經 expression 對齊為 175 幀，並非直接讀 Stage 1 config</td>
-</tr>
-<tr>
-<td>Stage 3 <code>config.py</code></td>
-<td>副檔名、上傳 chunk 1 MiB、上傳 timeout 30 分鐘、生成 timeout 6 小時</td>
-<td>控制遞迴搜尋、串流上傳與服務等待</td>
-</tr>
-<tr>
-<td>Stage 3 API JSON</td>
-<td>BiRefNet、SAM3 detection threshold 0.5、max objects 4、24 FPS</td>
-<td>控制 mask 初始化、追蹤與保存</td>
-</tr>
-<tr>
-<td>Stage 4 <code>config.py</code></td>
-<td>5 個抽樣幀、64×64 分析、灰階比例 0.995、黑白比例 0.98</td>
-<td>控制 mask 自動辨識，不會把匯出的 alpha 強制二值化</td>
-</tr>
-<tr>
-<td>Stage 4 <code>config.py</code></td>
-<td><code>EXPECTED_FRAMES=175</code>、<code>EXPORT_ZIP=True</code>、<code>OVERWRITE_OUTPUT=True</code></td>
-<td>控制幀數契約、ZIP 與既有資料集取代行為</td>
-</tr>
-<tr>
-<td>Stage 5 <code>config.py</code></td>
-<td><code>BRUSH_EXE=BASE_DIR / "brush_app.exe"</code></td>
-<td>指定真正啟動的訓練程式；不是由環境變數自動覆寫</td>
-</tr>
-<tr>
-<td>Stage 5 <code>config.py</code></td>
-<td>50,000 steps、10,000,000 splat cap、2048 最大解析度、SH 3、seed 42、alpha weight 0.1</td>
-<td>組成 Brush 訓練命令；未指定的 optional 參數為 <code>None</code>，不傳給 CLI</td>
-</tr>
-<tr>
-<td>Stage 5 <code>config.py</code></td>
-<td><code>DRY_RUN</code>、<code>SKIP_COMPLETED</code>、<code>CONTINUE_ON_ERROR</code>、<code>EXTRA_ARGS</code>、<code>EXTRA_ENV</code></td>
-<td>控制僅列命令、略過、批次失敗處理、額外 flags 與 subprocess 環境</td>
-</tr>
-<tr>
-<td>渲染器 CLI</td>
-<td><code>--colmap</code>、尺寸、FPS、超採樣</td>
-<td>指定原始相機與輸出規格；背景目前寫在程式中，為淺灰色</td>
+<td><code>--profile fixed</code></td>
+<td>原虛擬相機，無 SfM 點雲</td>
+<td>50,000</td>
+<td>需要沿用原場景的 I06_prior 配置</td>
 </tr>
 </tbody>
 </table>
-<p>Stage 4 強制 <code>REUSE_ORIGINAL_CAMERA_POSES=True</code>、<code>COMPOSE_RGBA_IMAGES=True</code>；<code>ESTIMATE_CAMERAS</code>、<code>OPTIMIZE_CAMERAS</code>、<code>MATCH_FEATURES</code>、<code>EXPORT_SEPARATE_MASKS</code> 必須是 <code>False</code>。違反時 <code>require_invariants()</code> 會停止執行。</p>
-<p><code>BRUSH_ALPHA_MODE="transparent"</code> 只用於 Stage 4 印出的建議命令。Stage 5 目前 <code>ALPHA_MODE=None</code>，實際命令沒有 <code>--alpha-mode</code>。Stage 5 的 <code>NO_TIMEOUT</code> 設定沒有被 main 讀取，訓練函式本身就未設定 timeout。</p>
-<h2>開發者指南（Developer Guide）</h2>
-<ol>
-<li>先讀五個 <code>config.py</code>，再讀各自 <code>main()</code> 與 discovery 函式，確認輸入目錄深度、命名與略過條件。</li>
-<li>讀 Stage 1 的 <code>camera_for_frame</code>、<code>write_colmap_model</code> 和 Stage 4 的 COLMAP parser，理解逐幀對應規則。</li>
-<li>讀 Stage 2、3 的 API workflow 及 <code>prepare_workflow</code>；UI JSON 用於 ComfyUI 編輯，Python 實際提交 <code>*_api.json</code>。兩者不會自動同步。</li>
-<li>讀 Stage 4 的 <code>detect_video_pair</code>、<code>write_rgba_images</code>、<code>validate_dataset</code>，再讀 Stage 5 <code>build_command</code>，追蹤 alpha 到訓練的交接。</li>
-<li>修改渲染時讀 <code>read_colmap_cameras</code>、<code>load_gaussians</code>、<code>render</code>、<code>rasterize</code>，以相同原始鏡頭比較修改前後結果。</li>
-</ol>
-<p>世界座標使用 <code>+Y</code> 向上、<code>+Z</code> 為角色正面；COLMAP 外參是 world-to-camera，四元數順序為 <code>qw,qx,qy,qz</code>，相機中心為 <code>C = -Rᵀt</code>。Stage 1 的第一幀與最後一幀分別對應 0°、360°，因此同為正面。</p>
-<p>擴充時沿現有邊界新增設定、驗證與對應輸出。改變幀數必須同步 Stage 1、生成 workflow 長度與 Stage 4 契約；改變檔名必須維持 COLMAP 註冊名稱；改 Brush flags 時要同步 <code>REQUIRED_FLAGS</code> 與 steps 偵測。新增跨階段自動搬移功能時，應明確處理重跑與多版本配對。</p>
-<p>目前沒有測試目錄或 CI。以下命令可在不啟動模型及服務的情況下檢查自有 Python 與 workflow 語法：</p>
-<pre><code class="language-powershell">python -B -c &quot;import ast,pathlib; files=list(pathlib.Path('src').glob('*/*.py'))+list(pathlib.Path('tools').glob('*.py')); [ast.parse(p.read_text(encoding='utf-8-sig')) for p in files]; print('Python syntax OK')&quot;
-python -B -c &quot;import json,pathlib; files=list(pathlib.Path('src').glob('*/workflows/*.json')); [json.loads(p.read_text(encoding='utf-8-sig')) for p in files]; print('Workflow JSON OK')&quot;
+<p><code>--steps</code> 可覆寫步數。<code>--camera-mode virtual</code> 保留目前模式的步數。預設 <code>--sh auto</code>，未通過時以原始模型輸出並保留報告。<code>--sh on</code> 強制採用有效候選，<code>--sh off</code> 跳過修色。所有修剪與尺寸限制預設關閉。</p>
+<pre><code class="language-powershell">python main.py --profile quality
+python main.py --to-stage 3
+python main.py --from-stage 4 --resume
+python main.py --from-stage 6 --sh off
+python main.py --rgb orbit.mp4 --mask mask.mp4 --cameras colmap --name old_video
+python main.py --dataset brush_dataset --ply original.ply --name repair
 </code></pre>
-<p>以上只確認語法。完整驗證仍需在模型、ComfyUI、FFmpeg 與 Brush 都備妥的環境完成。</p>
-<h2>已知限制與待辦事項（Limitations &amp; TODO）</h2>
-<h3>已確認的限制</h3>
-<table>
-<thead>
-<tr>
-<th>範圍</th>
-<th>目前狀態</th>
-</tr>
-</thead>
-<tbody>
-<tr>
-<td>幾何與相機</td>
-<td>只沿用既有姿態，不做相機估計、最佳化或稀疏特徵重建；Stage 1 的 <code>points3D.txt</code> 沒有 3D points</td>
-</tr>
-<tr>
-<td>生成一致性</td>
-<td>prompt 與骨架是控制條件，程式沒有驗證角色外觀、姿態與實際視角是否精確遵守</td>
-</tr>
-<tr>
-<td>尺寸契約</td>
-<td>目前訓練 RGBA 為 512×896，COLMAP 宣告為 720×1280；Stage 4 不檢查兩者尺寸一致，也不重算內參。影響與修正需另行驗證</td>
-</tr>
-<tr>
-<td>mask</td>
-<td>以抽樣灰階／黑白比例判別，歧義即停止；輸出 alpha 保留灰階，僅驗證非定值，未檢查每張語意遮罩是否正確</td>
-</tr>
-<tr>
-<td>增量重跑</td>
-<td>Stage 2 有輸入／workflow 簽章；Stage 3 只有同名輸出判斷；Stage 5 預設重新訓練</td>
-</tr>
-<tr>
-<td>驗證強度</td>
-<td>Stage 5 只抽查 PNG header；沒有專案測試套件、CI、端到端自動回歸或統一依賴 lockfile</td>
-</tr>
-<tr>
-<td>預覽</td>
-<td>參考渲染器只接受 <code>SIMPLE_PINHOLE</code>／<code>PINHOLE</code> 與 SH 0–3；不能補回 PLY 缺失細節，漂浮高斯與模糊邊緣仍會顯示</td>
-</tr>
-<tr>
-<td>樣本資料</td>
-<td><code>test_file/suround/4/</code> 的影片各為 192 幀，不能直接通過目前 175 幀契約；資料夾名稱不是規格保證</td>
-</tr>
-<tr>
-<td>部署與授權</td>
-<td>最低硬體、完整套件相容矩陣、custom node 固定版本與專案根目錄授權尚未定義</td>
-</tr>
-</tbody>
-</table>
-<h3>可追溯的待辦範圍</h3>
-<p>自有 Python 與 workflow JSON 中未發現 <code>TODO</code>、<code>FIXME</code>、<code>XXX</code> 或 <code>NotImplemented</code> 標記。從上述缺口可明確列出的後續工程工作為：</p>
+<p>既有 RGB 可以省略 <code>--mask</code> 重新去背。舊 Mask MP4 會標明有損來源。修復既有 PLY 必須提供相同座標的 RGBA 與相機。舊骨架、舊資料集、分段執行與刷新方式見 <a href="docs/versions/v3/migration.md">遷移指南</a>。</p>
+<h2>輸出與續跑</h2>
+<ul>
+<li><code>output/&lt;人物&gt;/</code> 包含原始、最終及有執行修色時的 <code>model_refined.ply</code>。<code>cameras/sparse/0/</code> 內含 COLMAP 文字檔，<code>camera_trajectory.png</code> 標出路徑。有點雲時另附 <code>sparse_point_cloud.ply</code>。</li>
+<li><code>preview/orbit.mp4</code> 是最終模型。<code>comparison.mp4</code> 左原始右最終，<code>comparison.png</code> 上原始下最終，另有前後左右四張原生尺寸圖。遮罩預覽 <code>mask_preview.mp4</code> 只供檢視。</li>
+<li><code>manifest.json</code> 記錄版本、階段目錄、設定、工時、裝置顯存及檔案雜湊。<code>reports/</code> 可追查相機、訓練與修色，<code>logs/</code> 存程序日誌。</li>
+<li><code>output/.runs/&lt;人物&gt;/status.json</code> 指向各階段的中間資料。預設檢查輸入與結果後續跑，僅改修色不需要再生成影片。<code>--force</code> 從指定階段重新執行。完成驗證才更換成品目錄。</li>
+</ul>
+<h2>研究依據和限制</h2>
 <ol>
-<li>驗證影像尺寸與相機內參的交接，建立可重現的投影對照。</li>
-<li>為 175 幀、mask 配對、RGBA、原始 pose 與輸出 PLY 建立離線回歸檢查。</li>
-<li>統一各階段的重跑判斷與檔案搬移策略。</li>
-<li>固定外部模型、節點、套件及 Brush build 的相容組合。</li>
-<li>更新仍描述四階段流程的版本文件，並明確訂定專案授權。</li>
+<li>VideoSplat 原有的全身對齊、骨架 ControlNet、BiRefNet + SAM3 以及固定軌道繼續使用。</li>
+<li>參考 <a href="https://dslab.tw/h3-orbit-gaussian">DSLab</a> 並在本機復現的 Orbit LoRA、RMBG、SfM 與稀疏初始化分別可選。預設採後兩項並搭配原有生成方式。</li>
+<li>VideoSplat 的控制變因研究建立 Hybrid 組合、多視角 SH 修色及相機同步。V3 加入初始化探測、修色採用判斷與逐階段驗證。</li>
+<li>人物 3 的同保留集回歸得到 21.092 dB、IoU 0.96735。另一位人物完整跑通。少量角色不能證明普遍有效。單張圖的背面由模型推測，對稱衣物、細髮及手指仍可能錯配。SH 改色不移除漂浮幾何，也不保證減少 Alpha 外漏。</li>
 </ol>
-<p>上述為依程式現況整理的待辦，沒有在本次文件改寫中實作。</p>
-<h2>補充說明（Notes）</h2>
-<p><code>3_remove_background</code> 的主要產物是 mask 影片，透明 RGBA 是到 Stage 4 才建立。<code>4_virtual_camera</code> 的名稱保留自程式目錄；它複製原始相機，不產生新的攝影機軌跡。</p>
-<p>Stage 1 會額外輸出 <code>rigs.txt</code>、<code>frames.txt</code>。Stage 4 只複製 <code>cameras.txt</code>、<code>images.txt</code>、<code>points3D.txt</code>，且要求輸出 <code>sparse/0/</code> 的檔案集合恰為這三個檔案；不要把另外兩個檔案放回生成的 dataset。</p>
-<p><code>.gitignore</code> 排除 runtime input/output、模型、執行檔、訓練產物與快取；所以工作區裡現有的 ONNX、Brush EXE、PLY 不代表乾淨 checkout 也具備。文件展示的 MP4 有獨立例外規則，GIF 則未被該媒體忽略規則排除。</p>
-<p><code>docs/versions/</code> 與 <code>CHANGELOG.md</code> 保留歷史敘述，不可用其中舊的 Stage 編號取代現行 <code>src/</code> 路徑。專案根目錄沒有 LICENSE；vendored 程式各自附帶授權文件，不等於整個專案已採相同授權。</p>
+<p><a href="docs/versions/v3/architecture.md">架構</a> · <a href="docs/versions/v3/research_findings.md">研究結論</a> · <a href="docs/versions/v3/troubleshooting.md">排錯</a> · <a href="docs/versions/v3/release_notes.md">版本說明</a> · <a href="CHANGELOG.md">變更記錄</a> · <a href="docs/versions/V1.md">V1</a> · <a href="docs/versions/V2.md">V2</a></p>

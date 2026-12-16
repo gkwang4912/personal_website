@@ -77,6 +77,48 @@
           "name": "versions",
           "children": [
             {
+              "type": "dir",
+              "name": "v3",
+              "children": [
+                {
+                  "type": "file",
+                  "name": "architecture.md"
+                },
+                {
+                  "type": "file",
+                  "name": "avatar2.json"
+                },
+                {
+                  "type": "file",
+                  "name": "configuration.md"
+                },
+                {
+                  "type": "file",
+                  "name": "migration.md"
+                },
+                {
+                  "type": "file",
+                  "name": "regression.json"
+                },
+                {
+                  "type": "file",
+                  "name": "release_notes.md"
+                },
+                {
+                  "type": "file",
+                  "name": "research_findings.md"
+                },
+                {
+                  "type": "file",
+                  "name": "test_report.md"
+                },
+                {
+                  "type": "file",
+                  "name": "troubleshooting.md"
+                }
+              ]
+            },
+            {
               "type": "file",
               "name": "MIGRATION_V1_TO_V2.md"
             },
@@ -279,6 +321,14 @@
             {
               "type": "file",
               "name": "README.md"
+            },
+            {
+              "type": "file",
+              "name": "skeleton.py"
+            },
+            {
+              "type": "file",
+              "name": "stage.py"
             }
           ]
         },
@@ -290,6 +340,18 @@
               "type": "dir",
               "name": "workflows",
               "children": [
+                {
+                  "type": "file",
+                  "name": "controlnet.json"
+                },
+                {
+                  "type": "file",
+                  "name": "controlnet_orbit.json"
+                },
+                {
+                  "type": "file",
+                  "name": "orbit_lora.json"
+                },
                 {
                   "type": "file",
                   "name": "VideoSplat_2.json"
@@ -307,6 +369,10 @@
             {
               "type": "file",
               "name": "main.py"
+            },
+            {
+              "type": "file",
+              "name": "stage.py"
             }
           ]
         },
@@ -325,6 +391,14 @@
                 {
                   "type": "file",
                   "name": "Sam3_remove_background_api.json"
+                },
+                {
+                  "type": "file",
+                  "name": "SAM3_VideoMaMa_AutoBatch.json"
+                },
+                {
+                  "type": "file",
+                  "name": "SAM3_VideoMaMa_AutoBatch_api.json"
                 }
               ]
             },
@@ -334,7 +408,41 @@
             },
             {
               "type": "file",
+              "name": "inference.py"
+            },
+            {
+              "type": "file",
               "name": "main.py"
+            },
+            {
+              "type": "file",
+              "name": "stage.py"
+            }
+          ]
+        },
+        {
+          "type": "dir",
+          "name": "4_camera_reconstruction",
+          "children": [
+            {
+              "type": "file",
+              "name": "cameras.py"
+            },
+            {
+              "type": "file",
+              "name": "config.py"
+            },
+            {
+              "type": "file",
+              "name": "main.py"
+            },
+            {
+              "type": "file",
+              "name": "stage.py"
+            },
+            {
+              "type": "file",
+              "name": "validation.py"
             }
           ]
         },
@@ -363,6 +471,36 @@
             {
               "type": "file",
               "name": "main.py"
+            },
+            {
+              "type": "file",
+              "name": "stage.py"
+            }
+          ]
+        },
+        {
+          "type": "dir",
+          "name": "6_gaussian_refinement",
+          "children": [
+            {
+              "type": "file",
+              "name": "config.py"
+            },
+            {
+              "type": "file",
+              "name": "gaussians.py"
+            },
+            {
+              "type": "file",
+              "name": "main.py"
+            },
+            {
+              "type": "file",
+              "name": "quality.py"
+            },
+            {
+              "type": "file",
+              "name": "stage.py"
             }
           ]
         }
@@ -494,6 +632,18 @@
       "children": [
         {
           "type": "file",
+          "name": "prepare_sfm_orbit.md"
+        },
+        {
+          "type": "file",
+          "name": "prepare_sfm_orbit.py"
+        },
+        {
+          "type": "file",
+          "name": "refine_gaussian_edges.py"
+        },
+        {
+          "type": "file",
           "name": "render_gaussian_orbit.py"
         },
         {
@@ -506,7 +656,61 @@
         },
         {
           "type": "file",
+          "name": "requirements-edge.txt"
+        },
+        {
+          "type": "file",
           "name": "requirements-renderer.txt"
+        },
+        {
+          "type": "file",
+          "name": "requirements-sfm.txt"
+        },
+        {
+          "type": "file",
+          "name": "view.py"
+        },
+        {
+          "type": "file",
+          "name": "viewer.js"
+        }
+      ]
+    },
+    {
+      "type": "dir",
+      "name": "videosplat",
+      "children": [
+        {
+          "type": "file",
+          "name": "__init__.py"
+        },
+        {
+          "type": "file",
+          "name": "cache.py"
+        },
+        {
+          "type": "file",
+          "name": "cli.py"
+        },
+        {
+          "type": "file",
+          "name": "io.py"
+        },
+        {
+          "type": "file",
+          "name": "media.py"
+        },
+        {
+          "type": "file",
+          "name": "pipeline.py"
+        },
+        {
+          "type": "file",
+          "name": "preview.py"
+        },
+        {
+          "type": "file",
+          "name": "publish.py"
         }
       ]
     },
@@ -524,7 +728,15 @@
     },
     {
       "type": "file",
+      "name": "config.py"
+    },
+    {
+      "type": "file",
       "name": "gitignore.txt"
+    },
+    {
+      "type": "file",
+      "name": "main.py"
     },
     {
       "type": "file",
